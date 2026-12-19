@@ -9,6 +9,9 @@
 // La firma es HMAC-SHA256(llave, "umbral-abrir:" + desafío), calculada con
 // WebCrypto. El resultado vuelve al guardia con sendData, por Telegram.
 // Esta página no hace ninguna conexión de red propia.
+//
+// Telegram solo acepta pedidos de biometría que nacen de un toque del usuario
+// dentro de la Mini App, así que cada paso de Face ID va detrás de un botón.
 
 'use strict';
 
@@ -23,6 +26,23 @@ function mostrar(texto, clase = 'neutro') {
   const estado = document.getElementById('estado');
   estado.textContent = texto;
   estado.className = clase;
+}
+
+// Muestra el botón de acción. Cada toque ejecuta la acción una sola vez:
+// el botón queda deshabilitado hasta que la acción lo vuelva a ofrecer.
+function ofrecer(texto, accion) {
+  const boton = document.getElementById('accion');
+  boton.textContent = texto;
+  boton.disabled = false;
+  boton.hidden = false;
+  boton.onclick = () => {
+    boton.disabled = true;
+    accion();
+  };
+}
+
+function ocultarBoton() {
+  document.getElementById('accion').hidden = true;
 }
 
 function aHex(bytes) {
@@ -44,19 +64,31 @@ async function firmar(llaveHex, desafio) {
   return aHex(new Uint8Array(await crypto.subtle.sign('HMAC', clave, datos)));
 }
 
-function pedirPermiso(siguiente) {
+// Se asegura de tener permiso para Face ID y después ofrece el botón del paso
+// siguiente. Si el permiso ya se negó, Telegram no vuelve a preguntar: solo
+// queda abrir los ajustes del bot.
+function conPermiso(textoBoton, siguiente) {
   if (bio.isAccessGranted) {
-    siguiente();
+    ofrecer(textoBoton, siguiente);
     return;
   }
-  bio.requestAccess({ reason: 'Umbral usa Face ID para aprobar el acceso remoto a tu casa.' },
-    (concedido) => {
-      if (concedido) {
-        siguiente();
-      } else {
-        mostrar('Sin permiso para usar Face ID. Actívalo en los ajustes del bot.', 'error');
-      }
+  if (bio.isAccessRequested) {
+    mostrar('Face ID está desactivado para este bot. Actívalo en los ajustes y vuelve a abrir el botón.', 'error');
+    ofrecer('Abrir ajustes de Face ID', () => {
+      bio.openSettings();
+      ofrecer('Abrir ajustes de Face ID', () => bio.openSettings());
     });
+    return;
+  }
+  ofrecer('Permitir Face ID', () => {
+    bio.requestAccess({ reason: 'Umbral usa Face ID para aprobar el acceso remoto a tu casa.' },
+      (concedido) => {
+        if (concedido) {
+          mostrar('Permiso listo.');
+        }
+        conPermiso(textoBoton, siguiente);
+      });
+  });
 }
 
 function abrir() {
@@ -69,16 +101,20 @@ function abrir() {
     mostrar('Este teléfono no tiene llave. Regístrala en casa con /registrar.', 'error');
     return;
   }
-  pedirPermiso(() => {
+  mostrar('Aprueba el acceso a Umbral con Face ID.');
+  conPermiso('Aprobar con Face ID', function aprobar() {
     mostrar('Esperando Face ID…');
     bio.authenticate({ reason: 'Aprobar el acceso a Umbral' }, async (autenticado, llave) => {
       if (!autenticado || !HEX_32.test(llave || '')) {
-        // P13: sin Face ID no se firma ni se envía nada.
+        // P13: sin Face ID no se firma ni se envía nada. El desafío sigue
+        // vigente en el guardia, así que se puede reintentar.
         mostrar('Face ID cancelado: no se envió nada.', 'error');
+        ofrecer('Reintentar con Face ID', aprobar);
         return;
       }
       try {
         const firma = await firmar(llave, desafio);
+        ocultarBoton();
         mostrar('Firma enviada.', 'ok');
         tg.sendData(JSON.stringify({ t: 'firma', c: desafio, f: firma }));
       } catch (e) {
@@ -94,23 +130,29 @@ function registrar() {
     mostrar('Enlace inválido: empieza de nuevo con /registrar.', 'error');
     return;
   }
-  pedirPermiso(() => {
+  mostrar('Vas a crear una llave nueva para Umbral, guardada bajo Face ID.');
+  conPermiso('Crear llave con Face ID', () => {
     const llave = aHex(crypto.getRandomValues(new Uint8Array(32)));
     bio.updateBiometricToken(llave, (guardada) => {
       if (!guardada) {
         mostrar('No se pudo guardar la llave en el teléfono.', 'error');
+        ocultarBoton();
         return;
       }
-      // Se confirma con Face ID que la llave guardada se puede recuperar
-      // antes de entregársela al guardia.
-      mostrar('Confirma con Face ID…');
-      bio.authenticate({ reason: 'Confirmar la llave nueva de Umbral' }, (autenticado, recuperada) => {
-        if (!autenticado || recuperada !== llave) {
-          mostrar('No se confirmó la llave: no se envió nada.', 'error');
-          return;
-        }
-        mostrar('Llave creada. Enviándola al guardia…', 'ok');
-        tg.sendData(JSON.stringify({ t: 'reg', n: nonce, k: llave }));
+      // Antes de entregársela al guardia, se confirma con Face ID que la
+      // llave guardada se puede recuperar.
+      mostrar('Llave guardada. Confírmala con Face ID.');
+      ofrecer('Confirmar con Face ID', function confirmar() {
+        bio.authenticate({ reason: 'Confirmar la llave nueva de Umbral' }, (autenticado, recuperada) => {
+          if (!autenticado || recuperada !== llave) {
+            mostrar('No se confirmó la llave: no se envió nada.', 'error');
+            ofrecer('Reintentar con Face ID', confirmar);
+            return;
+          }
+          ocultarBoton();
+          mostrar('Llave creada. Enviándola al guardia…', 'ok');
+          tg.sendData(JSON.stringify({ t: 'reg', n: nonce, k: llave }));
+        });
       });
     });
   });
