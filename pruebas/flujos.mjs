@@ -39,6 +39,7 @@ function entorno({ query, granted = false, requested = false, tokenGuardado = nu
   };
 }
 
+const aHexNode = (bytes) => Buffer.from(bytes).toString('hex');
 const C = '0123456789abcdef0123456789abcdef';
 const N = 'fedcba9876543210fedcba9876543210';
 
@@ -60,7 +61,7 @@ await espera();
 check(e.els.accion.textContent === 'Aprobar con Face ID' && e.enviados.length === 0, 'abrir: no hace nada hasta el toque');
 await e.tocar(); await espera();
 const esperada = createHmac('sha256', Buffer.from(llave, 'hex')).update('umbral-abrir:' + C).digest('hex');
-check(e.enviados.length === 1 && e.enviados[0].t === 'firma' && e.enviados[0].c === C && e.enviados[0].f === esperada, 'abrir: firma HMAC correcta enviada');
+check(e.enviados.length === 1 && e.enviados[0].t === 'firma' && e.enviados[0].a === 'abrir' && e.enviados[0].c === C && e.enviados[0].f === esperada, 'abrir: firma HMAC correcta enviada, con la acción');
 
 // 3. P13: Face ID cancelado
 e = entorno({ query: `?m=abrir&c=${C}`, granted: true, requested: true, tokenGuardado: llave, faceOk: false });
@@ -81,6 +82,44 @@ check(e.els.accion.hidden && /inválido/.test(e.els.estado.textContent), 'desaf�
 e = entorno({ query: `?m=abrir&c=${C}`, granted: true });
 await espera();
 check(e.els.accion.hidden && /no tiene llave/.test(e.els.estado.textContent), 'sin llave guardada: avisa y no ofrece botón');
+
+// 6. Bloque 4: cerrar firma con su propio contexto
+const hmac = (k, m) => createHmac('sha256', Buffer.from(k, 'hex')).update(m).digest('hex');
+e = entorno({ query: `?m=cerrar&c=${C}`, granted: true, requested: true, tokenGuardado: llave });
+await espera();
+check(e.els.accion.textContent === 'Cerrar con Face ID' && e.enviados.length === 0, 'cerrar: espera el toque');
+await e.tocar(); await espera();
+check(e.enviados.length === 1 && e.enviados[0].a === 'cerrar' && e.enviados[0].f === hmac(llave, 'umbral-cerrar:' + C) &&
+      e.enviados[0].f !== esperada, 'cerrar: firma distinta de la de abrir para el mismo desafío');
+
+// 7. Apagar: doble confirmación, la segunda con Face ID
+e = entorno({ query: `?m=apagar&c=${C}`, granted: true, requested: true, tokenGuardado: llave });
+await espera();
+check(e.els.accion.textContent === 'Apagar el PC' && /apagar el PC/.test(e.els.estado.textContent), 'apagar: primero un botón que no firma');
+await e.tocar();
+check(e.els.accion.textContent === 'Sí, apagar con Face ID' && e.enviados.length === 0, 'apagar: el primer toque no envía nada');
+await e.tocar(); await espera();
+check(e.enviados.length === 1 && e.enviados[0].a === 'apagar' && e.enviados[0].f === hmac(llave, 'umbral-apagar:' + C), 'apagar: segundo toque y Face ID envían la firma');
+
+// 8. Apagar sin permiso previo: confirmar, permitir y aprobar
+e = entorno({ query: `?m=apagar&c=${C}`, tokenGuardado: llave });
+await espera(); await e.tocar();
+check(e.els.accion.textContent === 'Permitir Face ID', 'apagar sin permiso: pide permiso tras la primera confirmación');
+await e.tocar();
+check(e.els.accion.textContent === 'Sí, apagar con Face ID' && e.enviados.length === 0, 'apagar sin permiso: con permiso vuelve a pedir la confirmación');
+
+// 9. Vector compartido con el guardia (C) y el agente (Python)
+const LLAVE_VECTOR = aHexNode(Array.from({ length: 32 }, (_, i) => i));
+const DESAFIO_VECTOR = '00112233445566778899aabbccddeeff';
+e = entorno({ query: `?m=apagar&c=${DESAFIO_VECTOR}`, granted: true, requested: true, tokenGuardado: LLAVE_VECTOR });
+await espera(); await e.tocar(); await e.tocar(); await espera();
+check(e.enviados[0]?.f === '7306e59e40c200c13e91aa94d877a980b6215161dfc2589076b960b42e11e139',
+      'vector de firma: JS calza con C y Python');
+
+// 10. Modo desconocido
+e = entorno({ query: `?m=borrar&c=${C}`, granted: true, tokenGuardado: llave });
+await espera();
+check(e.els.accion.hidden && /botón del guardia/.test(e.els.estado.textContent), 'modo desconocido: no ofrece nada');
 
 console.log(fallas ? `\n${fallas} FALLAS` : '\nTODO OK');
 process.exit(fallas ? 1 : 0);

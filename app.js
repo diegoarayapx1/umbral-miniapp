@@ -1,13 +1,16 @@
 // Umbral · Mini App de Face ID
 //
-// Dos modos, según los parámetros que pone el guardia (ESP32) en el botón:
-//   ?m=abrir&c=<desafío>      firma el desafío con la llave guardada bajo Face ID
+// Modos, según los parámetros que pone el guardia (ESP32) en el botón:
+//   ?m=abrir&c=<desafío>      firma el desafío para abrir el túnel
+//   ?m=cerrar&c=<desafío>     firma el desafío para cerrar el túnel
+//   ?m=apagar&c=<desafío>     confirma dos veces y firma para apagar el PC
 //   ?m=registrar&n=<nonce>    crea una llave nueva y se la entrega al guardia
 //
 // La llave (32 bytes aleatorios) la guarda Telegram en el llavero del iPhone
 // mediante BiometricManager, y solo la libera después de pasar Face ID.
-// La firma es HMAC-SHA256(llave, "umbral-abrir:" + desafío), calculada con
-// WebCrypto. El resultado vuelve al guardia con sendData, por Telegram.
+// La firma es HMAC-SHA256(llave, "umbral-<acción>:" + desafío), calculada con
+// WebCrypto: una firma de cerrar no le sirve al guardia para abrir. El
+// resultado vuelve al guardia con sendData, por Telegram.
 // Esta página no hace ninguna conexión de red propia.
 //
 // Telegram solo acepta pedidos de biometría que nacen de un toque del usuario
@@ -20,7 +23,27 @@ const bio = tg.BiometricManager;
 const parametros = new URLSearchParams(window.location.search);
 const HEX_16 = /^[0-9a-f]{32}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
-const CONTEXTO = 'umbral-abrir:';
+
+// Textos de cada acción firmada. `confirmar` agrega un paso antes de Face ID.
+const ACCIONES = {
+  abrir: {
+    intro: 'Aprueba el acceso a Umbral con Face ID.',
+    boton: 'Aprobar con Face ID',
+    razon: 'Aprobar el acceso a Umbral',
+  },
+  cerrar: {
+    intro: 'Cierra el túnel de Umbral con Face ID.',
+    boton: 'Cerrar con Face ID',
+    razon: 'Cerrar el túnel de Umbral',
+  },
+  apagar: {
+    intro: 'Vas a apagar el PC. Se apaga aunque alguien lo esté usando.',
+    confirmar: 'Apagar el PC',
+    segunda: 'Segunda confirmación: aprueba con Face ID.',
+    boton: 'Sí, apagar con Face ID',
+    razon: 'Apagar el PC',
+  },
+};
 
 function mostrar(texto, clase = 'neutro') {
   const estado = document.getElementById('estado');
@@ -57,10 +80,10 @@ function deHex(texto) {
   return bytes;
 }
 
-async function firmar(llaveHex, desafio) {
+async function firmar(llaveHex, accion, desafio) {
   const clave = await crypto.subtle.importKey(
     'raw', deHex(llaveHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const datos = new TextEncoder().encode(CONTEXTO + desafio);
+  const datos = new TextEncoder().encode(`umbral-${accion}:${desafio}`);
   return aHex(new Uint8Array(await crypto.subtle.sign('HMAC', clave, datos)));
 }
 
@@ -91,20 +114,21 @@ function conPermiso(textoBoton, siguiente) {
   });
 }
 
-function abrir() {
+function firmarAccion(accion) {
+  const textos = ACCIONES[accion];
   const desafio = parametros.get('c') || '';
   if (!HEX_16.test(desafio)) {
-    mostrar('Enlace inválido: pide otro con /abrir.', 'error');
+    mostrar(`Enlace inválido: pide otro con /${accion}.`, 'error');
     return;
   }
   if (!bio.isBiometricTokenSaved) {
     mostrar('Este teléfono no tiene llave. Regístrala en casa con /registrar.', 'error');
     return;
   }
-  mostrar('Aprueba el acceso a Umbral con Face ID.');
-  conPermiso('Aprobar con Face ID', function aprobar() {
+
+  function aprobar() {
     mostrar('Esperando Face ID…');
-    bio.authenticate({ reason: 'Aprobar el acceso a Umbral' }, async (autenticado, llave) => {
+    bio.authenticate({ reason: textos.razon }, async (autenticado, llave) => {
       if (!autenticado || !HEX_32.test(llave || '')) {
         // P13: sin Face ID no se firma ni se envía nada. El desafío sigue
         // vigente en el guardia, así que se puede reintentar.
@@ -113,15 +137,26 @@ function abrir() {
         return;
       }
       try {
-        const firma = await firmar(llave, desafio);
+        const firma = await firmar(llave, accion, desafio);
         ocultarBoton();
         mostrar('Firma enviada.', 'ok');
-        tg.sendData(JSON.stringify({ t: 'firma', c: desafio, f: firma }));
+        tg.sendData(JSON.stringify({ t: 'firma', a: accion, c: desafio, f: firma }));
       } catch (e) {
         mostrar('No se pudo calcular la firma.', 'error');
       }
     });
-  });
+  }
+
+  mostrar(textos.intro);
+  if (textos.confirmar) {
+    // Primera confirmación: un toque que no firma nada.
+    ofrecer(textos.confirmar, () => {
+      mostrar(textos.segunda);
+      conPermiso(textos.boton, aprobar);
+    });
+  } else {
+    conPermiso(textos.boton, aprobar);
+  }
 }
 
 function registrar() {
@@ -170,8 +205,8 @@ if (!tg.isVersionAtLeast('7.2')) {
       return;
     }
     const modo = parametros.get('m');
-    if (modo === 'abrir') {
-      abrir();
+    if (Object.prototype.hasOwnProperty.call(ACCIONES, modo)) {
+      firmarAccion(modo);
     } else if (modo === 'registrar') {
       registrar();
     } else {

@@ -4,10 +4,16 @@ Página estática que usa el guardia de [Umbral](https://github.com/diegoarayapx
 
 ## Cómo funciona
 
-1. El guardia (un ESP32 en la casa) responde a `/abrir` con un botón que abre esta página con un desafío aleatorio de un solo uso.
-2. Al tocar «Aprobar con Face ID», la página le pide a Telegram la llave guardada bajo Face ID (`BiometricManager`). Telegram la guarda en el llavero del iPhone y solo la entrega después de reconocer la cara.
-3. La página calcula `HMAC-SHA256(llave, "umbral-abrir:" + desafío)` con WebCrypto y la devuelve al guardia con `sendData`.
-4. El guardia verifica la firma. Si calza, enciende el PC por Wake-on-LAN.
+1. El guardia (un ESP32 en la casa) responde a `/abrir`, `/cerrar` o `/apagar` con un botón que abre esta página con un desafío aleatorio de un solo uso, ligado a esa acción.
+2. Al tocar el botón de Face ID, la página le pide a Telegram la llave guardada bajo Face ID (`BiometricManager`). Telegram la guarda en el llavero del iPhone y solo la entrega después de reconocer la cara.
+3. La página calcula `HMAC-SHA256(llave, "umbral-<acción>:" + desafío)` con WebCrypto y la devuelve al guardia con `sendData`, junto con la acción.
+4. El guardia verifica la firma. Como la acción va dentro de lo firmado, una firma de cerrar no le sirve para abrir.
+
+| Modo | Botones | Lo que hace el guardia |
+|---|---|---|
+| `abrir` | Aprobar con Face ID | Enciende el PC si hace falta (Wake-on-LAN) y abre el túnel |
+| `cerrar` | Cerrar con Face ID | Cierra el túnel |
+| `apagar` | Apagar el PC → Sí, apagar con Face ID | Apaga el PC, aunque alguien lo esté usando |
 
 Si Face ID se cancela, no se firma ni se envía nada.
 
@@ -17,7 +23,7 @@ Si Face ID se cancela, no se firma ni se envía nada.
 
 ## Pruebas
 
-`node pruebas/flujos.mjs` recorre el registro, la apertura, la cancelación de Face ID (P13), el permiso negado y los enlaces inválidos contra un Telegram simulado que, como el real, rechaza los pedidos de biometría que no nacen de un toque del usuario. También comprueba que la firma coincide con HMAC-SHA256 de Node.
+`node pruebas/flujos.mjs` recorre el registro, las tres acciones firmadas, la doble confirmación de apagar, la cancelación de Face ID (P13), el permiso negado y los enlaces inválidos contra un Telegram simulado que, como el real, rechaza los pedidos de biometría que no nacen de un toque del usuario. También comprueba que la firma coincide con HMAC-SHA256 de Node y con un vector fijo que verifican igual el guardia (C) y el agente del PC (Python).
 
 ## Seguridad de la página
 
