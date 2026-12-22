@@ -9,14 +9,34 @@
         content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Umbral · Face ID</title>
-  <link rel="stylesheet" href="estilo.css?v=3">
+  <link rel="stylesheet" href="estilo.css?v=4">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="app.js?v=3" defer></script>
+  <script src="app.js?v=4" defer></script>
 </head>
 <body>
   <main>
-    <h1>Umbral</h1>
-    <p id="estado" class="neutro">Preparando Face ID…</p>
+    <h1 id="titulo">Umbral</h1>
+    <p id="estado" class="neutro" role="status">Preparando Face ID…</p>
+    <!-- Solo se muestra con ?m=programar -->
+    <section id="programa" hidden>
+      <label class="fila" for="activa">
+        <span>Horario activo</span>
+        <input id="activa" type="checkbox" class="interruptor">
+      </label>
+      <div class="grupo">
+        <h2 id="t-horas">Horas</h2>
+        <div id="horas" role="group" aria-labelledby="t-horas"></div>
+        <button id="agregar" type="button" class="secundario">Agregar una hora</button>
+      </div>
+      <div class="grupo">
+        <h2 id="t-dias">Días</h2>
+        <div id="dias" role="group" aria-labelledby="t-dias"></div>
+      </div>
+      <label class="fila" for="tope">
+        <span>Tope si se cuelga, en minutos</span>
+        <input id="tope" type="number" inputmode="numeric" min="5" max="180" step="5">
+      </label>
+    </section>
     <button id="accion" type="button" hidden></button>
     <p class="nota">El secreto nunca sale de este teléfono: Face ID lo libera solo para firmar cada orden.</p>
   </main>

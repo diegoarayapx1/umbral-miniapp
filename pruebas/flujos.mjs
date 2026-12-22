@@ -5,12 +5,27 @@
 import { readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 const fuente = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+const pagina = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const espera = () => new Promise((r) => setTimeout(r, 20));
 let fallas = 0;
 const check = (c, n) => { console.log((c ? 'ok   ' : 'FALLA ') + n); if (!c) fallas++; };
 
+// Un elemento con lo justo del DOM que usa la página.
+function elemento() {
+  return {
+    textContent: '', className: '', hidden: false, disabled: false, onclick: null, value: '', checked: false,
+    children: [], padre: null, atributos: {},
+    append(...hijos) { for (const h of hijos) { h.padre = this; this.children.push(h); } },
+    remove() { this.padre.children.splice(this.padre.children.indexOf(this), 1); },
+    setAttribute(nombre, valor) { this.atributos[nombre] = valor; },
+    scrollIntoView() {},
+  };
+}
+
 function entorno({ query, granted = false, requested = false, tokenGuardado = null, faceOk = true }) {
-  const els = { estado: { textContent: '', className: '' }, accion: { textContent: '', hidden: true, disabled: false, onclick: null } };
+  // Los elementos salen de index.html: si falta un id, la prueba falla.
+  const els = Object.fromEntries([...pagina.matchAll(/<\w+[^>]*\bid="([^"]+)"[^>]*>/g)].map(([etiqueta, id]) =>
+    [id, Object.assign(elemento(), { hidden: /\shidden[\s>]/.test(etiqueta) })]));
   let enClic = false;
   const enviados = [];
   const bio = {
@@ -30,7 +45,7 @@ function entorno({ query, granted = false, requested = false, tokenGuardado = nu
   };
   let token = tokenGuardado, abiertosAjustes = 0;
   const tg = { BiometricManager: bio, ready() {}, expand() {}, isVersionAtLeast: () => true, sendData: (d) => enviados.push(JSON.parse(d)) };
-  const document = { getElementById: (id) => els[id] };
+  const document = { getElementById: (id) => els[id], createElement: elemento };
   const window = { Telegram: { WebApp: tg }, location: { search: query } };
   new Function('window', 'document', 'crypto', 'TextEncoder', 'URLSearchParams', fuente)(window, document, globalThis.crypto, TextEncoder, URLSearchParams);
   return {
@@ -111,12 +126,79 @@ check(e.els.accion.textContent === 'Sí, apagar con Face ID' && e.enviados.lengt
 // 9. Vector compartido con el guardia (C) y el agente (Python)
 const LLAVE_VECTOR = aHexNode(Array.from({ length: 32 }, (_, i) => i));
 const DESAFIO_VECTOR = '00112233445566778899aabbccddeeff';
+const VECTOR_PROGRAMAR = 'a8596148c3f1260d0d82bc09fc0eebd6f3e5c67464f5b65d4c4ca5b832fc9ea2';
 e = entorno({ query: `?m=apagar&c=${DESAFIO_VECTOR}`, granted: true, requested: true, tokenGuardado: LLAVE_VECTOR });
 await espera(); await e.tocar(); await e.tocar(); await espera();
 check(e.enviados[0]?.f === '7306e59e40c200c13e91aa94d877a980b6215161dfc2589076b960b42e11e139',
       'vector de firma: JS calza con C y Python');
 
-// 10. Modo desconocido
+// 10. Acciones de nvrminds y del PC: cada una firma con su propio contexto
+for (const [accion, boton] of [['prender', 'Prender con Face ID'], ['ia', 'Abrir con Face ID'],
+  ['desbloquear', 'Desbloquear con Face ID'], ['silenciar', 'Silenciar con Face ID']]) {
+  e = entorno({ query: `?m=${accion}&c=${C}`, granted: true, requested: true, tokenGuardado: llave });
+  await espera();
+  const antes = e.els.accion.textContent;
+  await e.tocar(); await espera();
+  check(antes === boton && e.enviados.length === 1 && e.enviados[0].a === accion && !('p' in e.enviados[0]) &&
+        e.enviados[0].f === hmac(llave, `umbral-${accion}:${C}`) && e.els.programa.hidden,
+        `${accion}: un toque, Face ID y su propia firma`);
+}
+check(e.els.titulo.textContent === 'Umbral', 'título: las acciones del PC son de Umbral');
+
+e = entorno({ query: `?m=olvidar&c=${C}`, granted: true, requested: true, tokenGuardado: llave });
+await espera();
+check(e.els.titulo.textContent === 'nvrminds' && e.els.accion.textContent === 'Borrar la memoria', 'olvidar: primero un botón que no firma');
+await e.tocar();
+check(e.enviados.length === 0 && e.els.accion.textContent === 'Sí, borrar con Face ID', 'olvidar: el primer toque no envía nada');
+await e.tocar(); await espera();
+check(e.enviados.length === 1 && e.enviados[0].f === hmac(llave, `umbral-olvidar:${C}`), 'olvidar: segundo toque y Face ID envían la firma');
+
+// 11. Programar: el horario va dentro de la firma
+const programar = (p) => entorno({ query: `?m=programar&c=${C}&p=${p}`, granted: true, requested: true, tokenGuardado: llave });
+const campos = (x) => x.els.horas.children.map((fila) => fila.children[0].value);
+e = programar('1;31;00:54,20:54;45');
+await espera();
+check(!e.els.programa.hidden && e.els.activa.checked && e.els.tope.value === '45' && campos(e).join() === '00:54,20:54' &&
+      e.els.dias.children.map((d) => (d.children[0].checked ? 1 : 0)).join('') === '1111100', 'programar: muestra el horario actual');
+e.els.agregar.onclick();
+e.els.horas.children[2].children[0].value = '12:30';
+e.els.horas.children[0].children[1].onclick();            // quita la primera
+e.els.dias.children[6].children[0].checked = true;        // agrega el domingo
+e.els.tope.value = '60';
+await e.tocar(); await espera();
+check(e.enviados.length === 1 && e.enviados[0].p === '1;95;12:30,20:54;60' &&
+      e.enviados[0].f === hmac(llave, `umbral-programar:${C}:1;95;12:30,20:54;60`), 'programar: firma lo que está en pantalla, con las horas en orden');
+
+for (const [nombre, cambio, aviso] of [
+  ['sin horas', (x) => x.els.horas.children[0].children[1].onclick(), /al menos una hora/],
+  ['hora vacía', (x) => { x.els.horas.children[0].children[0].value = ''; }, /al menos una hora/],
+  ['sin días', (x) => x.els.dias.children.forEach((d) => { d.children[0].checked = false; }), /al menos un día/],
+  ['tope muy alto', (x) => { x.els.tope.value = '500'; }, /de 5 a 180/],
+  ['tope vacío', (x) => { x.els.tope.value = ''; }, /de 5 a 180/],
+]) {
+  e = programar('1;127;08:00;45');
+  await espera(); cambio(e); await e.tocar(); await espera();
+  check(e.enviados.length === 0 && aviso.test(e.els.estado.textContent) && !e.els.accion.disabled, `programar, ${nombre}: lo dice y no envía nada`);
+}
+e = programar('0;127;;45');                               // un guardia recién flasheado
+await espera();
+check(campos(e).join() === '' && e.els.horas.children.length === 1 && !e.els.activa.checked, 'programar: sin horario ofrece una hora vacía');
+for (let i = 0; i < 5; i++) e.els.agregar.onclick();
+check(e.els.horas.children.length === 6 && e.els.agregar.hidden, 'programar: seis horas como máximo');
+['08:00', '08:00', '23:59', '00:00', '7:00', '25:00'].forEach((h, i) => { e.els.horas.children[i].children[0].value = h; });
+e.els.activa.checked = true;
+await e.tocar(); await espera();
+check(e.enviados[0]?.p === '1;127;00:00,08:00,23:59;45', 'programar: descarta repetidas y mal escritas');
+e = programar('<script>');
+await espera();
+check(e.els.horas.children.length === 1 && e.els.tope.value === '45', 'programar: un horario ilegible no rompe nada');
+
+// Vector compartido con el guardia (test/host/prueba_acceso.c)
+e = entorno({ query: `?m=programar&c=${DESAFIO_VECTOR}&p=1;127;00:54,20:54;45`, granted: true, requested: true, tokenGuardado: LLAVE_VECTOR });
+await espera(); await e.tocar(); await espera();
+check(e.enviados[0]?.f === VECTOR_PROGRAMAR, 'vector de programar: JS calza con C');
+
+// 12. Modo desconocido
 e = entorno({ query: `?m=borrar&c=${C}`, granted: true, tokenGuardado: llave });
 await espera();
 check(e.els.accion.hidden && /botón del guardia/.test(e.els.estado.textContent), 'modo desconocido: no ofrece nada');

@@ -1,8 +1,11 @@
 :root {
-  color-scheme: light dark;
+  /* Los controles nativos siguen el tema de Telegram, no el del teléfono. */
+  color-scheme: var(--tg-color-scheme, light dark);
   --fondo: var(--tg-theme-bg-color, #ffffff);
   --texto: var(--tg-theme-text-color, #111111);
   --tenue: var(--tg-theme-hint-color, #777777);
+  --boton: var(--tg-theme-button-color, #2481cc);
+  --sobre-boton: var(--tg-theme-button-text-color, #ffffff);
 }
 
 body {
@@ -29,14 +32,17 @@ h1 {
   font-weight: 600;
 }
 
+/* Un hidden con display propio se seguiría viendo. */
+[hidden] { display: none !important; }
+
 button {
   width: 100%;
   margin-top: 1.5rem;
   padding: 0.9rem 1rem;
   border: 0;
   border-radius: 12px;
-  background: var(--tg-theme-button-color, #2481cc);
-  color: var(--tg-theme-button-text-color, #ffffff);
+  background: var(--boton);
+  color: var(--sobre-boton);
   font: inherit;
   font-weight: 600;
 }
@@ -45,8 +51,112 @@ button:disabled {
   opacity: 0.5;
 }
 
-.ok { color: #2e7d32; }
-.error { color: #c62828; }
+.ok { color: #2e7d32; color: light-dark(#2e7d32, #7bd081); }
+.error { color: #c62828; color: light-dark(#c62828, #ff8a80); }
+
+/* Horario de la tarea programada */
+
+#programa {
+  margin-top: 1.5rem;
+  text-align: left;
+}
+
+.fila {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.75rem;
+}
+
+.grupo { margin: 1.25rem 0; }
+
+h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+input[type="time"],
+input[type="number"] {
+  box-sizing: border-box;
+  min-height: 2.75rem;   /* en iOS, una hora vacía se achica */
+  border: 1px solid var(--tenue);
+  border-radius: 10px;
+  padding: 0.4rem 0.75rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;         /* con menos de 16 px, iOS acerca la página al tocar */
+}
+
+input[type="number"] {
+  width: 5.5rem;
+  text-align: right;
+}
+
+input:focus-visible,
+button:focus-visible,
+#dias input:focus-visible + span {
+  outline: 2px solid var(--boton);
+  outline-offset: 2px;
+}
+
+.hora {
+  display: flex;
+  gap: 0.75rem;
+  margin-bottom: 0.6rem;
+}
+
+.hora input {
+  flex: 1;
+  min-width: 0;
+}
+
+.secundario {
+  margin-top: 0;
+  padding: 0.6rem 0.9rem;
+  background: transparent;
+  color: var(--boton);
+}
+
+.hora .secundario { width: auto; }
+
+.interruptor {
+  width: 1.5rem;
+  height: 1.5rem;
+  accent-color: var(--boton);
+}
+
+/* Los siete días, cada uno del tamaño de un dedo. */
+#dias {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.35rem;
+}
+
+#dias label { position: relative; }
+
+#dias input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+}
+
+#dias span {
+  display: block;
+  padding: 0.6rem 0;
+  border: 1px solid var(--tenue);
+  border-radius: 10px;
+  text-align: center;
+}
+
+#dias input:checked + span {
+  border-color: var(--boton);
+  background: var(--boton);
+  color: var(--sobre-boton);
+  font-weight: 600;
+}
 
 .nota {
   margin-top: 2rem;

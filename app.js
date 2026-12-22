@@ -1,16 +1,21 @@
 // Umbral · Mini App de Face ID
 //
 // Modos, según los parámetros que pone el guardia (ESP32) en el botón:
-//   ?m=abrir&c=<desafío>      firma el desafío para abrir el túnel
-//   ?m=cerrar&c=<desafío>     firma el desafío para cerrar el túnel
-//   ?m=apagar&c=<desafío>     confirma dos veces y firma para apagar el PC
-//   ?m=registrar&n=<nonce>    crea una llave nueva y se la entrega al guardia
+//   ?m=<acción>&c=<desafío>             firma el desafío para esa acción: abrir,
+//                                       cerrar, apagar, prender, ia, desbloquear,
+//                                       silenciar u olvidar
+//   ?m=programar&c=<desafío>&p=<horario>  muestra el horario de la tarea
+//                                       programada, deja cambiarlo y lo firma
+//   ?m=registrar&n=<nonce>              crea una llave nueva y se la entrega al guardia
+//
+// Apagar y olvidar piden confirmar dos veces, la segunda con Face ID.
 //
 // La llave (32 bytes aleatorios) la guarda Telegram en el llavero del iPhone
 // mediante BiometricManager, y solo la libera después de pasar Face ID.
 // La firma es HMAC-SHA256(llave, "umbral-<acción>:" + desafío), calculada con
-// WebCrypto: una firma de cerrar no le sirve al guardia para abrir. El
-// resultado vuelve al guardia con sendData, por Telegram.
+// WebCrypto: una firma de cerrar no le sirve al guardia para abrir. Al programar,
+// el horario también va dentro de lo firmado: "umbral-programar:" + desafío + ":" +
+// horario. El resultado vuelve al guardia con sendData, por Telegram.
 // Esta página no hace ninguna conexión de red propia.
 //
 // Telegram solo acepta pedidos de biometría que nacen de un toque del usuario
@@ -23,6 +28,9 @@ const bio = tg.BiometricManager;
 const parametros = new URLSearchParams(window.location.search);
 const HEX_16 = /^[0-9a-f]{32}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
+const HORAS_MAX = 6;
+const TOPE_MIN = 5;
+const TOPE_MAX = 180;
 
 // Textos de cada acción firmada. `confirmar` agrega un paso antes de Face ID.
 const ACCIONES = {
@@ -42,6 +50,40 @@ const ACCIONES = {
     segunda: 'Segunda confirmación: aprueba con Face ID.',
     boton: 'Sí, apagar con Face ID',
     razon: 'Apagar el PC',
+  },
+  prender: {
+    intro: 'Prende el PC con Face ID. Si no lo usas en 30 minutos, se apaga solo.',
+    boton: 'Prender con Face ID',
+    razon: 'Prender el PC',
+  },
+  desbloquear: {
+    intro: 'El PC queda abierto para cualquiera que esté frente a él. Se bloquea solo en 1 hora.',
+    boton: 'Desbloquear con Face ID',
+    razon: 'Desbloquear el PC',
+  },
+  silenciar: {
+    intro: 'Hazlo solo si ya estás en el PC: no habrá más avisos ni bloqueo automático.',
+    boton: 'Silenciar con Face ID',
+    razon: 'Dejar el PC desbloqueado',
+  },
+  programar: {
+    intro: 'El guardia prende el PC 5 minutos antes de cada hora y lo apaga cuando la tarea termina.',
+    boton: 'Guardar con Face ID',
+    razon: 'Cambiar el horario de la tarea',
+  },
+  ia: {
+    titulo: 'nvrminds',
+    intro: 'Abre una sesión con la IA de tu PC.',
+    boton: 'Abrir con Face ID',
+    razon: 'Abrir una sesión con nvrminds',
+  },
+  olvidar: {
+    titulo: 'nvrminds',
+    intro: 'Vas a borrar todo lo que nvrminds sabe de ti y todos los chats. No se puede deshacer.',
+    confirmar: 'Borrar la memoria',
+    segunda: 'Segunda confirmación: aprueba con Face ID.',
+    boton: 'Sí, borrar con Face ID',
+    razon: 'Borrar la memoria de nvrminds',
   },
 };
 
@@ -80,11 +122,99 @@ function deHex(texto) {
   return bytes;
 }
 
-async function firmar(llaveHex, accion, desafio) {
+async function firmar(llaveHex, accion, desafio, valores) {
   const clave = await crypto.subtle.importKey(
     'raw', deHex(llaveHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const datos = new TextEncoder().encode(`umbral-${accion}:${desafio}`);
-  return aHex(new Uint8Array(await crypto.subtle.sign('HMAC', clave, datos)));
+  const mensaje = `umbral-${accion}:${desafio}${valores === undefined ? '' : `:${valores}`}`;
+  return aHex(new Uint8Array(await crypto.subtle.sign('HMAC', clave, new TextEncoder().encode(mensaje))));
+}
+
+// --- Horario de la tarea programada
+
+// "<activa>;<días>;<horas>;<tope>", por ejemplo "1;127;00:54,05:54;45". El bit 0 de
+// los días es el lunes. Si no se entiende, devuelve un horario vacío.
+function leerPrograma(texto) {
+  const m = /^([01]);(\d{1,3});((?:\d\d:\d\d(?:,|(?=;)))*);(\d{1,3})$/.exec(texto || '');
+  if (!m) {
+    return { activa: true, dias: 127, horas: [], tope: 45 };
+  }
+  return { activa: m[1] === '1', dias: Number(m[2]) & 127, horas: m[3] ? m[3].split(',') : [], tope: Number(m[4]) };
+}
+
+// Devuelve [horario, null] listo para firmar, o [null, qué falta].
+function escribirPrograma(p) {
+  const horas = [...new Set(p.horas.filter((h) => /^([01]\d|2[0-3]):[0-5]\d$/.test(h)))].sort();
+  if (horas.length === 0) {
+    return [null, 'Agrega al menos una hora.'];
+  }
+  if (horas.length > HORAS_MAX) {
+    return [null, `Son ${HORAS_MAX} horas como máximo.`];
+  }
+  if (p.dias === 0) {
+    return [null, 'Elige al menos un día.'];
+  }
+  if (!Number.isInteger(p.tope) || p.tope < TOPE_MIN || p.tope > TOPE_MAX) {
+    return [null, `El tope va de ${TOPE_MIN} a ${TOPE_MAX} minutos.`];
+  }
+  return [`${p.activa ? 1 : 0};${p.dias};${horas.join(',')};${p.tope}`, null];
+}
+
+// Llena el formulario y devuelve una función que lee lo que el dueño eligió.
+function formularioPrograma(inicial) {
+  const el = (id) => document.getElementById(id);
+  const horas = el('horas');
+  const agregar = el('agregar');
+  const casillas = [];
+
+  function contar() {
+    agregar.hidden = horas.children.length >= HORAS_MAX;
+  }
+
+  function agregarHora(valor) {
+    const fila = document.createElement('div');
+    fila.className = 'hora';
+    const campo = document.createElement('input');
+    campo.type = 'time';
+    campo.value = valor;
+    campo.setAttribute('aria-label', 'Hora de la tarea');
+    const quitar = document.createElement('button');
+    quitar.type = 'button';
+    quitar.className = 'secundario';
+    quitar.textContent = 'Quitar';
+    quitar.onclick = () => {
+      fila.remove();
+      contar();
+    };
+    fila.append(campo, quitar);
+    horas.append(fila);
+    contar();
+  }
+
+  ['L', 'M', 'X', 'J', 'V', 'S', 'D'].forEach((letra, i) => {
+    const etiqueta = document.createElement('label');
+    const casilla = document.createElement('input');
+    casilla.type = 'checkbox';
+    casilla.checked = (inicial.dias & (1 << i)) !== 0;
+    casilla.setAttribute('aria-label',
+      ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'][i]);
+    const nombre = document.createElement('span');
+    nombre.textContent = letra;
+    etiqueta.append(casilla, nombre);
+    el('dias').append(etiqueta);
+    casillas.push(casilla);
+  });
+  el('activa').checked = inicial.activa;
+  el('tope').value = String(inicial.tope);
+  (inicial.horas.length ? inicial.horas : ['']).forEach(agregarHora);
+  agregar.onclick = () => agregarHora('');
+  el('programa').hidden = false;
+
+  return () => escribirPrograma({
+    activa: el('activa').checked,
+    dias: casillas.reduce((suma, c, i) => suma + (c.checked ? 1 << i : 0), 0),
+    horas: Array.from(horas.children, (fila) => fila.children[0].value),
+    tope: Number(el('tope').value),
+  });
 }
 
 // Se asegura de tener permiso para Face ID y después ofrece el botón del paso
@@ -126,7 +256,21 @@ function firmarAccion(accion) {
     return;
   }
 
+  // Al programar se firma lo que está en pantalla en el momento de aprobar.
+  const leerValores = accion === 'programar' ? formularioPrograma(leerPrograma(parametros.get('p'))) : null;
+
   function aprobar() {
+    let valores;
+    if (leerValores) {
+      const [horario, falta] = leerValores();
+      if (falta) {
+        mostrar(falta, 'error');
+        document.getElementById('estado').scrollIntoView({ block: 'center' });
+        ofrecer(textos.boton, aprobar);
+        return;
+      }
+      valores = horario;
+    }
     mostrar('Esperando Face ID…');
     bio.authenticate({ reason: textos.razon }, async (autenticado, llave) => {
       if (!autenticado || !HEX_32.test(llave || '')) {
@@ -137,16 +281,17 @@ function firmarAccion(accion) {
         return;
       }
       try {
-        const firma = await firmar(llave, accion, desafio);
+        const firma = await firmar(llave, accion, desafio, valores);
         ocultarBoton();
         mostrar('Firma enviada.', 'ok');
-        tg.sendData(JSON.stringify({ t: 'firma', a: accion, c: desafio, f: firma }));
+        tg.sendData(JSON.stringify({ t: 'firma', a: accion, c: desafio, p: valores, f: firma }));
       } catch (e) {
         mostrar('No se pudo calcular la firma.', 'error');
       }
     });
   }
 
+  document.getElementById('titulo').textContent = textos.titulo || 'Umbral';
   mostrar(textos.intro);
   if (textos.confirmar) {
     // Primera confirmación: un toque que no firma nada.
