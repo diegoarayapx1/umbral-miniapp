@@ -27,16 +27,18 @@ function entorno({ query, granted = false, requested = false, tokenGuardado = nu
   const els = Object.fromEntries([...pagina.matchAll(/<\w+[^>]*\bid="([^"]+)"[^>]*>/g)].map(([etiqueta, id]) =>
     [id, Object.assign(elemento(), { hidden: /\shidden[\s>]/.test(etiqueta) })]));
   let enClic = false;
-  const enviados = [];
+  const enviados = [], razones = [];
   const bio = {
     isInited: false, isBiometricAvailable: true, isAccessGranted: granted, isAccessRequested: requested,
     get isBiometricTokenSaved() { return token !== null; },
     init(cb) { this.isInited = true; setTimeout(cb, 1); },
     requestAccess(p, cb) {
+      razones.push(p.reason);
       if (!enClic) { setTimeout(() => cb(false), 1); return; }  // Telegram exige un toque
       this.isAccessRequested = true; this.isAccessGranted = true; setTimeout(() => cb(true), 1);
     },
     authenticate(p, cb) {
+      razones.push(p.reason);
       if (!enClic || !this.isAccessGranted) { setTimeout(() => cb(false), 1); return; }
       setTimeout(() => cb(faceOk, faceOk ? token : undefined), 1);
     },
@@ -49,7 +51,7 @@ function entorno({ query, granted = false, requested = false, tokenGuardado = nu
   const window = { Telegram: { WebApp: tg }, location: { search: query } };
   new Function('window', 'document', 'crypto', 'TextEncoder', 'URLSearchParams', fuente)(window, document, globalThis.crypto, TextEncoder, URLSearchParams);
   return {
-    els, enviados, get token() { return token; }, get ajustes() { return abiertosAjustes; },
+    els, enviados, razones, get token() { return token; }, get ajustes() { return abiertosAjustes; },
     async tocar() { enClic = true; els.accion.onclick(); enClic = false; await espera(); },
   };
 }
@@ -69,6 +71,17 @@ check(e.els.accion.textContent === 'Confirmar con Face ID' && /^[0-9a-f]{64}$/.t
 await e.tocar();
 check(e.enviados.length === 1 && e.enviados[0].t === 'reg' && e.enviados[0].n === N && e.enviados[0].k === e.token, 'registro: envía nonce y llave al guardia');
 const llave = e.token;
+check(e.els.titulo.textContent === 'Umbral' && e.razones.length === 2 && e.razones.every((r) => /Umbral/.test(r)),
+      'registro: sin b, habla del bot de Umbral');
+
+// El mismo registro desde el bot de nvrminds: otra llave y otros textos
+e = entorno({ query: `?m=registrar&n=${N}&b=nvrminds` });
+await espera();
+check(e.els.titulo.textContent === 'nvrminds' && e.els.estado.textContent === 'Vas a crear la llave de nvrminds, guardada bajo Face ID.',
+      'registro en nvrminds: dice de qué bot es');
+await e.tocar(); await e.tocar(); await e.tocar();
+check(e.enviados[0]?.t === 'reg' && e.enviados[0].k === e.token && e.token !== llave && e.razones.every((r) => /nvrminds/.test(r) && !/Umbral/.test(r)),
+      'registro en nvrminds: crea su propia llave y Face ID también lo nombra');
 
 // 2. Apertura con permiso y llave
 e = entorno({ query: `?m=abrir&c=${C}`, granted: true, requested: true, tokenGuardado: llave });
@@ -143,15 +156,35 @@ for (const [accion, boton] of [['prender', 'Prender con Face ID'], ['ia', 'Abrir
         e.enviados[0].f === hmac(llave, `umbral-${accion}:${C}`) && e.els.programa.hidden,
         `${accion}: un toque, Face ID y su propia firma`);
 }
-check(e.els.titulo.textContent === 'Umbral', 'título: las acciones del PC son de Umbral');
+check(e.els.titulo.textContent === 'Umbral', 'título: Umbral');
+e = entorno({ query: `?m=prender&c=${C}&b=nvrminds`, granted: true, requested: true, tokenGuardado: llave });
+await espera(); await e.tocar(); await espera();
+check(e.els.titulo.textContent === 'nvrminds' && e.enviados[0]?.f === hmac(llave, `umbral-prender:${C}`),
+      'prender desde nvrminds: cambia el título, no la firma');
+e = entorno({ query: `?m=ia&c=${C}&b=otro`, granted: true, requested: true });
+await espera();
+check(e.els.titulo.textContent === 'Umbral' && /llave para Umbral/.test(e.els.estado.textContent), 'un bot desconocido se trata como Umbral');
 
-e = entorno({ query: `?m=olvidar&c=${C}`, granted: true, requested: true, tokenGuardado: llave });
+e = entorno({ query: `?m=olvidar&c=${C}&b=nvrminds`, granted: true, requested: true, tokenGuardado: llave });
 await espera();
 check(e.els.titulo.textContent === 'nvrminds' && e.els.accion.textContent === 'Borrar la memoria', 'olvidar: primero un botón que no firma');
 await e.tocar();
 check(e.enviados.length === 0 && e.els.accion.textContent === 'Sí, borrar con Face ID', 'olvidar: el primer toque no envía nada');
 await e.tocar(); await espera();
 check(e.enviados.length === 1 && e.enviados[0].f === hmac(llave, `umbral-olvidar:${C}`), 'olvidar: segundo toque y Face ID envían la firma');
+
+// Enviar un archivo: su número va dentro de la firma
+e = entorno({ query: `?m=enviar&c=${C}&p=0a1b2c3d&b=nvrminds`, granted: true, requested: true, tokenGuardado: llave });
+await espera();
+check(e.els.accion.textContent === 'Mandar con Face ID' && e.els.programa.hidden && e.enviados.length === 0, 'enviar: espera el toque');
+await e.tocar(); await espera();
+check(e.enviados.length === 1 && e.enviados[0].p === '0a1b2c3d' && e.enviados[0].f === hmac(llave, `umbral-enviar:${C}:0a1b2c3d`),
+      'enviar: firma ese archivo y no otro');
+for (const p of ['', '&p=', '&p=../../x', '&p=0a1b2c3d4']) {
+  e = entorno({ query: `?m=enviar&c=${C}${p}`, granted: true, requested: true, tokenGuardado: llave });
+  await espera();
+  check(e.els.accion.hidden && /pide el archivo de nuevo/.test(e.els.estado.textContent), `enviar con un archivo inválido (${p || 'sin p'}): no ofrece botón`);
+}
 
 // 11. Programar: el horario va dentro de la firma
 const programar = (p) => entorno({ query: `?m=programar&c=${C}&p=${p}`, granted: true, requested: true, tokenGuardado: llave });

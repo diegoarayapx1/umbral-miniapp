@@ -6,7 +6,11 @@
 //                                       silenciar u olvidar
 //   ?m=programar&c=<desafío>&p=<horario>  muestra el horario de la tarea
 //                                       programada, deja cambiarlo y lo firma
+//   ?m=enviar&c=<desafío>&p=<archivo>   firma el envío de ese archivo del PC a Telegram
 //   ?m=registrar&n=<nonce>              crea una llave nueva y se la entrega al guardia
+//   ...&b=nvrminds                      el botón es del bot de nvrminds; si falta, es
+//                                       del bot de Umbral. Solo cambia los textos:
+//                                       Telegram guarda una llave por bot
 //
 // Apagar y olvidar piden confirmar dos veces, la segunda con Face ID.
 //
@@ -15,7 +19,8 @@
 // La firma es HMAC-SHA256(llave, "umbral-<acción>:" + desafío), calculada con
 // WebCrypto: una firma de cerrar no le sirve al guardia para abrir. Al programar,
 // el horario también va dentro de lo firmado: "umbral-programar:" + desafío + ":" +
-// horario. El resultado vuelve al guardia con sendData, por Telegram.
+// horario. Al enviar un archivo, va su número. El resultado vuelve al guardia con
+// sendData, por Telegram.
 // Esta página no hace ninguna conexión de red propia.
 //
 // Telegram solo acepta pedidos de biometría que nacen de un toque del usuario
@@ -26,11 +31,19 @@
 const tg = window.Telegram.WebApp;
 const bio = tg.BiometricManager;
 const parametros = new URLSearchParams(window.location.search);
+const BOT = parametros.get('b') === 'nvrminds' ? 'nvrminds' : 'Umbral';
+const HEX_4 = /^[0-9a-f]{8}$/;
 const HEX_16 = /^[0-9a-f]{32}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
 const HORAS_MAX = 6;
 const TOPE_MIN = 5;
 const TOPE_MAX = 180;
+
+// Lo que Telegram muestra al pedir permiso para Face ID, una vez por bot.
+const RAZON_PERMISO = {
+  Umbral: 'Umbral usa Face ID para aprobar el acceso remoto a tu casa.',
+  nvrminds: 'nvrminds usa Face ID para que solo tú abras la IA de tu PC.',
+};
 
 // Textos de cada acción firmada. `confirmar` agrega un paso antes de Face ID.
 const ACCIONES = {
@@ -72,14 +85,17 @@ const ACCIONES = {
     razon: 'Cambiar el horario de la tarea',
   },
   ia: {
-    titulo: 'nvrminds',
     intro: 'Abre una sesión con la IA de tu PC.',
     boton: 'Abrir con Face ID',
     razon: 'Abrir una sesión con nvrminds',
   },
+  enviar: {
+    intro: 'El archivo va a salir de tu PC hacia el chat de Telegram.',
+    boton: 'Mandar con Face ID',
+    razon: 'Mandar el archivo a Telegram',
+  },
   olvidar: {
-    titulo: 'nvrminds',
-    intro: 'Vas a borrar todo lo que nvrminds sabe de ti y todos los chats. No se puede deshacer.',
+    intro: 'Vas a borrar lo que nvrminds sabe de ti, los chats, las tareas y los proyectos. No se puede deshacer.',
     confirmar: 'Borrar la memoria',
     segunda: 'Segunda confirmación: aprueba con Face ID.',
     boton: 'Sí, borrar con Face ID',
@@ -234,13 +250,12 @@ function conPermiso(textoBoton, siguiente) {
     return;
   }
   ofrecer('Permitir Face ID', () => {
-    bio.requestAccess({ reason: 'Umbral usa Face ID para aprobar el acceso remoto a tu casa.' },
-      (concedido) => {
-        if (concedido) {
-          mostrar('Permiso listo.');
-        }
-        conPermiso(textoBoton, siguiente);
-      });
+    bio.requestAccess({ reason: RAZON_PERMISO[BOT] }, (concedido) => {
+      if (concedido) {
+        mostrar('Permiso listo.');
+      }
+      conPermiso(textoBoton, siguiente);
+    });
   });
 }
 
@@ -251,8 +266,12 @@ function firmarAccion(accion) {
     mostrar(`Enlace inválido: pide otro con /${accion}.`, 'error');
     return;
   }
+  if (accion === 'enviar' && !HEX_4.test(parametros.get('p') || '')) {
+    mostrar('Enlace inválido: pide el archivo de nuevo.', 'error');
+    return;
+  }
   if (!bio.isBiometricTokenSaved) {
-    mostrar('Este teléfono no tiene llave. Regístrala en casa con /registrar.', 'error');
+    mostrar(`Este teléfono no tiene llave para ${BOT}. Regístrala en casa con /registrar.`, 'error');
     return;
   }
 
@@ -260,7 +279,7 @@ function firmarAccion(accion) {
   const leerValores = accion === 'programar' ? formularioPrograma(leerPrograma(parametros.get('p'))) : null;
 
   function aprobar() {
-    let valores;
+    let valores = accion === 'enviar' ? parametros.get('p') : undefined;
     if (leerValores) {
       const [horario, falta] = leerValores();
       if (falta) {
@@ -291,7 +310,6 @@ function firmarAccion(accion) {
     });
   }
 
-  document.getElementById('titulo').textContent = textos.titulo || 'Umbral';
   mostrar(textos.intro);
   if (textos.confirmar) {
     // Primera confirmación: un toque que no firma nada.
@@ -310,7 +328,7 @@ function registrar() {
     mostrar('Enlace inválido: empieza de nuevo con /registrar.', 'error');
     return;
   }
-  mostrar('Vas a crear una llave nueva para Umbral, guardada bajo Face ID.');
+  mostrar(`Vas a crear la llave de ${BOT}, guardada bajo Face ID.`);
   conPermiso('Crear llave con Face ID', () => {
     const llave = aHex(crypto.getRandomValues(new Uint8Array(32)));
     bio.updateBiometricToken(llave, (guardada) => {
@@ -323,7 +341,7 @@ function registrar() {
       // llave guardada se puede recuperar.
       mostrar('Llave guardada. Confírmala con Face ID.');
       ofrecer('Confirmar con Face ID', function confirmar() {
-        bio.authenticate({ reason: 'Confirmar la llave nueva de Umbral' }, (autenticado, recuperada) => {
+        bio.authenticate({ reason: `Confirmar la llave nueva de ${BOT}` }, (autenticado, recuperada) => {
           if (!autenticado || recuperada !== llave) {
             mostrar('No se confirmó la llave: no se envió nada.', 'error');
             ofrecer('Reintentar con Face ID', confirmar);
@@ -338,6 +356,7 @@ function registrar() {
   });
 }
 
+document.getElementById('titulo').textContent = BOT;
 tg.ready();
 tg.expand();
 
